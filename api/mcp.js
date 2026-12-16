@@ -142,6 +142,21 @@ const TOOLS = [
     },
   },
   {
+    name: 'add_client',
+    description: 'Create a new client card in LUMA (does nothing if a client with this name exists). Use when the user asks to open/set up a new client (הקמת לקוח חדש).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Client name, exactly as the user wrote it' },
+        phone: { type: 'string' },
+        email: { type: 'string' },
+        website: { type: 'string' },
+        notes: { type: 'string' },
+      },
+      required: ['name'],
+    },
+  },
+  {
     name: 'list_clients',
     description: 'List client names, with count of open tasks each.',
     inputSchema: { type: 'object', properties: {} },
@@ -311,6 +326,21 @@ async function callTool(name, args, ctx) {
       const { data, error } = await db.from('expenses').update(u).eq('id', cur.id).select().single();
       if (error) throw new Error(error.message);
       return `עודכן: ${expenseLine(data, today)}`;
+    }
+
+    case 'add_client': {
+      const name = String(args.name || '').trim();
+      if (!name) return 'חסר שם לקוח';
+      const clients = await getClients(db, userId);
+      const existing = clients.find(c => c.name.trim() === name);
+      if (existing) return `הלקוח "${name}" כבר קיים`;
+      const row = { name, user_id: userId };
+      for (const k of ['phone', 'email', 'website', 'notes']) if (args[k]) row[k] = String(args[k]).trim();
+      const { error } = await db.from('clients').insert([row]);
+      if (error) throw new Error(error.message);
+      const tasks = await allTasks(db, userId);
+      const linked = tasks.filter(t => t.client === name).length;
+      return `✓ נוצר כרטיס לקוח: ${name}` + (linked ? ` (${linked} משימות פתוחות כבר משויכות אליו)` : '');
     }
 
     case 'list_clients': {

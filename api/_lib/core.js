@@ -26,13 +26,23 @@ export const admin = () => createClient(SUPABASE_URL, SERVICE_KEY, { auth: { per
 export const hashKey = (key) => createHash('sha256').update(String(key)).digest('hex');
 export const newKey = () => `luma_${randomBytes(24).toString('base64url')}`;
 
-export async function userFromAgentKey(db, req) {
-  const key = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+// Key comes from "Authorization: Bearer <key>", or from ?key=<key> for clients that can't set headers.
+// Returns { userId, agent } or null.
+export async function agentFromKey(db, req) {
+  let key = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  if (!key) {
+    try { key = new URL(req.url, 'http://x').searchParams.get('key') || ''; } catch (e) { key = ''; }
+  }
   if (!key) return null;
-  const { data } = await db.from('agent_keys').select('id, user_id').eq('key_hash', hashKey(key)).maybeSingle();
+  const { data } = await db.from('agent_keys').select('id, user_id, label').eq('key_hash', hashKey(key)).maybeSingle();
   if (!data) return null;
   db.from('agent_keys').update({ last_used_at: new Date().toISOString() }).eq('id', data.id).then(() => {});
-  return data.user_id;
+  return { userId: data.user_id, agent: data.label || 'Hermes' };
+}
+
+export async function userFromAgentKey(db, req) {
+  const a = await agentFromKey(db, req);
+  return a ? a.userId : null;
 }
 
 export async function userFromJwt(db, req) {

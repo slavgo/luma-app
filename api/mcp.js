@@ -1,6 +1,6 @@
 // MCP server (Streamable HTTP, stateless JSON responses) — lets an agent like Hermes
 // manage LUMA tasks. Auth: "Authorization: Bearer <agent key>" created in the app.
-import {
+import { agentFromKey,
   admin, configError, userFromAgentKey, getClients, getTask, allTasks, advanceRecurring, markDone,
   matchClient, parseQuickTask, todaySummary, taskLine, relativeDate, dayName, localToday, addDays,
   urgencyFromDate, STATUS_TODO, STATUS_WAITING, DEFAULT_CLIENT, PLATFORMS,
@@ -355,6 +355,15 @@ async function callTool(name, args, ctx) {
   }
 }
 
+// Who did what: every change an agent makes is logged with the agent's name.
+const READ_ONLY = new Set(['get_today', 'list_tasks', 'list_expenses', 'list_clients']);
+function logActivity(ctx, tool, args, result) {
+  if (READ_ONLY.has(tool)) return;
+  ctx.db.from('agent_activity').insert([{
+    user_id: ctx.userId, agent: ctx.agent, tool, args, result: String(result || '').slice(0, 500),
+  }]).then(() => {}, () => {});
+}
+
 async function handleMessage(msg, ctx) {
   const { id, method, params = {} } = msg;
   const isNotification = id === undefined || id === null;
@@ -377,6 +386,7 @@ async function handleMessage(msg, ctx) {
     case 'tools/call':
       try {
         const text = await callTool(params.name, params.arguments || {}, ctx);
+        logActivity(ctx, params.name, params.arguments || {}, text);
         return ok({ content: [{ type: 'text', text }] });
       } catch (e) {
         return ok({ content: [{ type: 'text', text: `שגיאה: ${e.message}` }], isError: true });
@@ -395,11 +405,12 @@ export default async function handler(req, res) {
   if (cfg) return res.status(500).json({ jsonrpc: '2.0', error: { code: -32000, message: cfg }, id: null });
 
   const db = admin();
-  const userId = await userFromAgentKey(db, req);
+  const auth = await agentFromKey(db, req);
+  const userId = auth?.userId;
   if (!userId) return res.status(401).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Invalid or missing agent key' }, id: null });
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body;
-  const ctx = { db, userId };
+  const ctx = { db, userId, agent: auth.agent };
   if (Array.isArray(body)) {
     const out = (await Promise.all(body.map(m => handleMessage(m, ctx)))).filter(Boolean);
     return out.length ? res.status(200).json(out) : res.status(202).end();

@@ -192,80 +192,91 @@ const Section = ({ title, count, tone, children, collapsible = false, defaultOpe
   );
 };
 
-// ─── Hermes (AI agent) connect ──────────────────────────────────────────────
-const HermesConnect = () => {
-  const [state, setState] = useState('loading'); // loading | hidden | idle | connected | working | created | error
-  const [info, setInfo] = useState(null);
-  const [key, setKey] = useState('');
+// ─── AI agents connect (Hermes / Claude / Muse) — one key per agent ─────────
+const AGENT_INFO = {
+  Hermes: { icon: '🤖', desc: 'אלה בטלגרם — הוספת משימות, סיכום בוקר, סימון בוצע' },
+  Claude: { icon: '✳️', desc: 'תכנון, דוח יום ראשון, עדכון משימות' },
+  Muse:   { icon: '🎨', desc: 'משימות תוכן' },
+};
+const fmtWhen = (iso) => new Date(iso).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+const AgentConnect = () => {
+  const [keys, setKeys] = useState(null); // { label: {created_at,last_used_at} } | null (hidden)
+  const [open, setOpen] = useState(false);
+  const [working, setWorking] = useState('');
+  const [created, setCreated] = useState(null); // { label, key }
   const [msg, setMsg] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState('');
 
-  useEffect(() => {
-    supabase.from('agent_keys').select('created_at, last_used_at').maybeSingle().then(({ data, error }) => {
-      if (error) return setState('hidden');
-      setInfo(data);
-      setState(data ? 'connected' : 'idle');
-    });
-  }, []);
+  const load = () => supabase.from('agent_keys').select('label, created_at, last_used_at').then(({ data, error }) => {
+    if (error) return setKeys(null);
+    const m = {}; (data || []).forEach(r => { m[r.label || 'Hermes'] = r; }); setKeys(m);
+  });
+  useEffect(() => { load(); }, []);
 
-  const create = async () => {
-    if (info && !window.confirm('ליצור מפתח חדש? המפתח הקודם יפסיק לעבוד.')) return;
-    setState('working'); setMsg('');
+  const create = async (label) => {
+    if (keys?.[label] && !window.confirm(`ליצור מפתח חדש ל-${label}? המפתח הקודם שלו יפסיק לעבוד (שאר הסוכנים לא מושפעים).`)) return;
+    setWorking(label); setMsg('');
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch('/api/agent-key', { method: 'POST', headers: { Authorization: `Bearer ${session?.access_token}` } });
+      const res = await fetch('/api/agent-key', { method: 'POST', headers: { Authorization: `Bearer ${session?.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ label }) });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || 'שגיאה ביצירת מפתח');
-      setKey(body.key); setState('created');
-    } catch (e) { setMsg(e.message); setState('error'); }
+      setCreated({ label, key: body.key }); load();
+    } catch (e) { setMsg(e.message); }
+    setWorking('');
   };
 
-  const snippet = `mcp_servers:\n  luma:\n    url: "${window.location.origin}/api/mcp"\n    headers:\n      Authorization: "Bearer ${key}"`;
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(snippet); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (e) {}
-  };
-
-  if (state === 'loading' || state === 'hidden') return null;
-
-  if (state === 'connected') return (
-    <p style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center', margin: '24px 0 0' }}>
-      🤖 Hermes מחובר{info?.last_used_at ? ` · פעילות אחרונה ${new Date(info.last_used_at).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ' · עדיין לא התחבר'}
-      {' · '}<button onClick={create} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', textDecoration: 'underline', fontSize: 12, padding: 0 }}>מפתח חדש</button>
-    </p>
-  );
+  if (!keys) return null;
+  const url = `${window.location.origin}/api/mcp`;
+  const blocks = created ? (created.label === 'Hermes'
+    ? [{ id: 'yaml', title: 'ל-~/.hermes/config.yaml בשרת', text: `mcp_servers:\n  luma:\n    url: "${url}"\n    headers:\n      Authorization: "Bearer ${created.key}"` }]
+    : [
+        { id: 'url', title: 'כתובת השרת (MCP)', text: url },
+        { id: 'hdr', title: 'כותרת Authorization', text: `Bearer ${created.key}` },
+        { id: 'full', title: 'או, אם אפשר רק כתובת — כתובת עם המפתח', text: `${url}?key=${created.key}` },
+      ]) : [];
+  const copy = async (b) => { try { await navigator.clipboard.writeText(b.text); setCopied(b.id); setTimeout(() => setCopied(''), 2000); } catch (e) {} };
+  const connected = Object.keys(AGENT_INFO).filter(l => keys[l]);
 
   return (
-    <div style={{ marginTop: 24, padding: 16, borderRadius: 16, border: '1px dashed rgba(var(--accent-rgb),0.45)', background: 'var(--accent-dim)' }}>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, minWidth: 200 }}>
-          <p style={{ margin: 0, fontWeight: 800, fontSize: 14, color: 'var(--text-primary)' }}>🤖 חיבור ל-Hermes</p>
-          <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-            {state === 'created' ? 'העתק את זה ל-~/.hermes/config.yaml בשרת. המפתח מוצג פעם אחת בלבד.' :
-             state === 'error' ? msg :
-             'הוספת משימות, סיכום בוקר וסימון "בוצע" — בהודעה או בהקלטה בטלגרם.'}
-          </p>
-        </div>
-        {state !== 'created' && (
-          <button onClick={create} disabled={state === 'working'} style={{
-            background: 'var(--accent)', color: 'white', border: 'none', borderRadius: 10, padding: '9px 16px', fontWeight: 700, fontSize: 13,
-          }}>{state === 'working' ? '...' : 'צור מפתח'}</button>
-        )}
-      </div>
-      {state === 'created' && (
-        <div style={{ marginTop: 12 }}>
-          <pre dir="ltr" style={{
-            margin: 0, padding: 12, borderRadius: 10, background: 'var(--bg-surface)', border: '1px solid var(--border)',
-            fontSize: 12, overflowX: 'auto', color: 'var(--text-primary)', textAlign: 'left',
-          }}>{snippet}</pre>
-          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-            <button onClick={copy} style={{ background: 'var(--accent)', color: 'white', border: 'none', borderRadius: 10, padding: '8px 14px', fontWeight: 700, fontSize: 13 }}>
-              {copied ? '✓ הועתק' : 'העתק'}
-            </button>
-            <button onClick={() => { setState('connected'); setInfo({ created_at: new Date().toISOString() }); setKey(''); }}
-              style={{ background: 'none', border: '1px solid var(--border)', borderRadius: 10, padding: '8px 14px', fontSize: 13, color: 'var(--text-secondary)' }}>
-              סיימתי
-            </button>
-          </div>
+    <div style={{ marginTop: 24 }}>
+      <p style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center', margin: 0 }}>
+        {connected.length ? `מחוברים: ${connected.join(' · ')}` : 'אין סוכנים מחוברים'}
+        {' · '}<button onClick={() => setOpen(o => !o)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', textDecoration: 'underline', fontSize: 12, padding: 0 }}>{open ? 'סגור' : 'ניהול סוכנים'}</button>
+      </p>
+      {open && (
+        <div style={{ marginTop: 10, padding: 14, borderRadius: 16, border: '1px dashed rgba(var(--accent-rgb),0.45)', background: 'var(--accent-dim)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {Object.entries(AGENT_INFO).map(([label, a]) => (
+            <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <p style={{ margin: 0, fontWeight: 800, fontSize: 13.5, color: 'var(--text-primary)' }}>{a.icon} {label}</p>
+                <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {a.desc}{keys[label] ? ` · ${keys[label].last_used_at ? `פעילות אחרונה ${fmtWhen(keys[label].last_used_at)}` : 'עדיין לא התחבר'}` : ''}
+                </p>
+              </div>
+              <button onClick={() => create(label)} disabled={!!working} style={{
+                background: keys[label] ? 'none' : 'var(--accent)', color: keys[label] ? 'var(--text-secondary)' : 'white',
+                border: keys[label] ? '1px solid var(--border)' : 'none', borderRadius: 10, padding: '7px 12px', fontWeight: 700, fontSize: 12, flexShrink: 0,
+              }}>{working === label ? '...' : keys[label] ? 'מפתח חדש' : 'חבר'}</button>
+            </div>
+          ))}
+          {msg && <p style={{ margin: 0, fontSize: 12, color: 'var(--red)' }}>{msg}</p>}
+          {created && (
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+              <p style={{ margin: '0 0 8px', fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)' }}>המפתח של {created.label} — מוצג פעם אחת בלבד</p>
+              {blocks.map(b => (
+                <div key={b.id} style={{ marginBottom: 8 }}>
+                  <p style={{ margin: '0 0 4px', fontSize: 11.5, color: 'var(--text-muted)' }}>{b.title}</p>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'stretch' }}>
+                    <pre dir="ltr" style={{ flex: 1, margin: 0, padding: 10, borderRadius: 10, background: 'var(--bg-surface)', border: '1px solid var(--border)', fontSize: 11.5, overflowX: 'auto', color: 'var(--text-primary)', textAlign: 'left' }}>{b.text}</pre>
+                    <button onClick={() => copy(b)} style={{ background: 'var(--accent)', color: 'white', border: 'none', borderRadius: 10, padding: '0 12px', fontWeight: 700, fontSize: 12 }}>{copied === b.id ? '✓' : 'העתק'}</button>
+                  </div>
+                </div>
+              ))}
+              <button onClick={() => setCreated(null)} style={{ background: 'none', border: '1px solid var(--border)', borderRadius: 10, padding: '7px 12px', fontSize: 12, color: 'var(--text-secondary)' }}>סיימתי</button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -330,7 +341,7 @@ export default function TodayScreen({ tasks, expenses = [], onOpenExpenses, clie
         <p style={{ textAlign: 'center', color: 'var(--text-muted)', marginTop: 40 }}>אין משימות פתוחות. תוסיף אחת למעלה 👆</p>
       )}
 
-      <HermesConnect />
+      <AgentConnect />
 
       <div style={{ textAlign: 'center', marginTop: 28 }}>
         <button onClick={onOpenStats} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: 13, fontWeight: 600 }}>
